@@ -1,5 +1,6 @@
 import { writableChangelogStatus } from "@feeblo/domain/changelog/machine";
 import type { CommentReaction } from "@feeblo/domain/comment-reaction/schema";
+import { HELP_CENTER_ARTICLE_LIST_MAX_LIMIT } from "@feeblo/domain/help-center-article/schema";
 import type { TPostActivity } from "@feeblo/domain/post-activity/schema";
 import type { PostReaction } from "@feeblo/domain/post-reaction/schema";
 import type { PostSubscription } from "@feeblo/domain/post-subscription/schema";
@@ -33,6 +34,7 @@ import {
   BasicIndex,
   collectionOptions,
   DbClient,
+  getLoadSubsetDemandKey,
   parseLoadSubsetOptions,
 } from "@tanstack/react-db";
 import type {
@@ -733,10 +735,10 @@ export const HELP_CENTER_SECTION_ARTICLE_PAGE_SIZE = 25;
  * drift between the two would leave the section page showing the article as it
  * was before the save.
  *
- * It is the section's prefix, not a page: the on-demand collection appends the
- * `LoadSubsetOptions` it is asked for (the window and the filters) to this key,
- * which is what gives each page its own cache entry while the editor can still
- * invalidate every page of a section by its prefix.
+ * It is the section's prefix, not a page: the collection's key function appends
+ * the demand's identity (the window and the filters) to this key, which is what
+ * gives each page its own cache entry while the editor can still invalidate
+ * every page of a section by its prefix.
  */
 export function helpCenterArticleTopicQueryKey(
   organizationId: string | undefined,
@@ -764,6 +766,15 @@ export function helpCenterArticleTopicQueryKey(
  * order `sort: "updated"` names. The section page must order by the same two
  * columns the repository sorts by, or a window would be cut from one order and
  * rendered in another.
+ *
+ * The key is a function because a static on-demand key leaves the library a
+ * second, windowless "full source" query under the base key. That query asks
+ * for the whole section — the read pagination exists to remove — so the
+ * operation refuses it, and the editor's post-write invalidation, which
+ * refreshes this collection by its key, refetched the refused query and
+ * replaced the section page with its "Help center unavailable" state. A key
+ * function has no full-source query; the demand key it appends is the same
+ * identity the library appends to a static on-demand key itself.
  */
 export function helpCenterTopicArticleCollection(
   scope: DashboardCollectionScope,
@@ -778,7 +789,19 @@ export function helpCenterTopicArticleCollection(
     queryCollectionOptions({
       id,
       queryClient: client.requireDependency<QueryClient>("queryClient"),
-      queryKey: helpCenterArticleTopicQueryKey(scope.organizationId, topicId),
+      // Each window is its own cache entry, so invalidating the section's
+      // prefix refreshes the pages that were asked for and cannot ask for the
+      // whole section to refresh them.
+      queryKey: (opts) => {
+        const base = helpCenterArticleTopicQueryKey(
+          scope.organizationId,
+          topicId
+        );
+
+        const demand = getLoadSubsetDemandKey(opts);
+
+        return demand === undefined ? base : [...base, demand];
+      },
       queryFn: async (ctx) => {
         const organizationId = scope.organizationId;
 
@@ -788,28 +811,36 @@ export function helpCenterTopicArticleCollection(
 
         const window = ctx.meta?.loadSubsetOptions;
 
-        // The page windows every read, and the operation refuses a
-        // section-scoped list without one: a demand that named no window would
-        // ask the server for the whole section, which is the read this
-        // collection exists to avoid. It fails there rather than quietly
-        // returning a page a windowless demander would take as complete.
-        //
-        // The list operation filters by workspace and section on the server;
-        // the live query keeps its predicate as a second guard. The
-        // workspace-wide collection stays for the plan-usage meter, which is
-        // the one caller allowed to read without a window.
+        /**
+         * The window this demand asks for, or the whole browsable section.
+         *
+         * The page's demands name a window, but the collection's loader also
+         * asks for subsets that an offset/limit operation cannot express: an
+         * authoritative re-read after a write, and the boundary repair it runs
+         * when a refetched page moved a row (a publication sends the article to
+         * the top). Those demands name no limit, and the operation refuses a
+         * section-scoped read without one — so answering them with the list's
+         * own ceiling is what keeps the section page alive instead of failing
+         * its list. A single page would be worse than the cost: the loader
+         * would take it as the extent of the source and drop rows that sit
+         * past it.
+         *
+         * The list operation filters by workspace and section on the server;
+         * the live query keeps its predicate as a second guard. The
+         * workspace-wide collection stays for the plan-usage meter, which is
+         * the one caller allowed to read without a topic.
+         */
+        const limit = window?.limit ?? HELP_CENTER_ARTICLE_LIST_MAX_LIMIT;
+        const offset = window?.offset ?? 0;
+
         const data = await fetchRpc(
           (rpc) =>
             rpc.ListHelpCenterArticles({
               organizationId,
+              limit,
+              offset,
               sort: "updated",
               topicId,
-              ...(window?.limit === undefined
-                ? undefined
-                : { limit: window.limit }),
-              ...(window?.offset === undefined
-                ? undefined
-                : { offset: window.offset }),
             }),
           { signal: ctx.signal }
         );
