@@ -133,6 +133,7 @@ test.describe("help center articles", () => {
 
     const visitorContext = await browser.newContext();
     const visitorPage = await visitorContext.newPage();
+    trackPageErrors(visitorPage);
 
     try {
       await visitorPage.goto(publicBoardUrl(user.workspaceName));
@@ -209,6 +210,7 @@ test.describe("help center articles", () => {
       await expect(
         visitorPage.getByRole("button", { name: "No", exact: true })
       ).toHaveAttribute("aria-pressed", "true");
+      await assertNoPageErrors(visitorPage);
     } finally {
       await visitorContext.close();
     }
@@ -256,6 +258,7 @@ test.describe("help center articles", () => {
 
     const visitorContext = await browser.newContext();
     const visitorPage = await visitorContext.newPage();
+    trackPageErrors(visitorPage);
 
     try {
       await visitorPage.goto(helpCenterUrl(user.workspaceName));
@@ -312,6 +315,11 @@ test.describe("help center articles", () => {
       await expect(
         visitorPage.getByText("Page not found", { exact: true })
       ).toBeVisible();
+      await assertNoPageErrors(visitorPage, [
+        // The document is deliberately a 404, and Chromium reports that
+        // status as a failed resource for the navigation itself.
+        /Failed to load resource: the server responded with a status of 404/,
+      ]);
     } finally {
       await visitorContext.close();
     }
@@ -509,6 +517,12 @@ test.describe("help center articles", () => {
     await expect(helpCenterArticleRow(page, title)).toContainText("Published");
 
     await openHelpCenterSection(page, from);
+    // The list starts empty and loads its window separately from the heading,
+    // so a bare count of zero would pass before the page had read anything.
+    // The empty state is the page's own answer that the section holds none.
+    await expect(
+      page.getByText("No articles yet", { exact: true })
+    ).toBeVisible();
     await expect(
       page.getByRole("link", { name: title, exact: true })
     ).toHaveCount(0);
