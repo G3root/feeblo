@@ -4,8 +4,6 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
-import { m } from "@/paraglide/messages.js";
-
 /**
  * The shapes the portal's help center navigation works on.
  *
@@ -51,9 +49,12 @@ export type HelpCenterNavSection = {
 export function buildHelpCenterSections({
   topics,
   articles,
+  unlistedName = "More articles",
 }: {
   readonly topics: ReadonlyArray<THelpCenterTopicPublic>;
   readonly articles: ReadonlyArray<HelpCenterNavArticle>;
+  /** The localized label for the bucket of articles whose topic is not listed. */
+  readonly unlistedName?: string | undefined;
 }): ReadonlyArray<HelpCenterNavSection> {
   const byTopic = new Map<string, HelpCenterNavArticle[]>();
 
@@ -87,7 +88,7 @@ export function buildHelpCenterSections({
       icon: null,
       isTopic: false,
       key: UNLISTED_SECTION_KEY,
-      name: m.same_quaint_polecat_coax(),
+      name: unlistedName,
     });
   }
 

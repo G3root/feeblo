@@ -114,9 +114,11 @@ export function HelpCenterArticlePage({
   const topics = Result.getOrElse(topicsResult, () => EMPTY);
   const articles = Result.getOrElse(articlesResult, () => EMPTY);
 
+  const unlistedName = m.same_quaint_polecat_coax();
+
   const sections = useMemo(
-    () => buildHelpCenterSections({ articles, topics }),
-    [articles, topics]
+    () => buildHelpCenterSections({ articles, topics, unlistedName }),
+    [articles, topics, unlistedName]
   );
 
   const article = Result.getOrElse(articleResult, () => undefined);

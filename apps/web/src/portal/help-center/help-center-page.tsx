@@ -102,9 +102,11 @@ export function HelpCenterPage() {
   // Memoized because the search box re-renders this page on every keystroke: the
   // tree is derived from two reads, not from the query, and rebuilding its maps
   // per character would be work the reader never asked for.
+  const unlistedName = m.same_quaint_polecat_coax();
+
   const sections = useMemo(
-    () => buildHelpCenterSections({ articles, topics }),
-    [articles, topics]
+    () => buildHelpCenterSections({ articles, topics, unlistedName }),
+    [articles, topics, unlistedName]
   );
 
   // The server rejects a hidden help center before this page loads. Keep the
