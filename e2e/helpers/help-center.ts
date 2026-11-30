@@ -16,6 +16,10 @@ import { publicBoardUrl } from "./urls";
 const sectionLink = (page: Page, name: string) =>
   page.getByRole("link").filter({ has: page.getByText(name, { exact: true }) });
 
+/** One section's row in the help center index's table. */
+export const helpCenterSectionRow = (page: Page, name: string) =>
+  page.getByRole("row").filter({ has: page.getByText(name, { exact: true }) });
+
 /**
  * One article's row in a section's table.
  *
@@ -39,6 +43,18 @@ export const publicHelpCenterArticleLink = (page: Page, title: string) =>
   page
     .getByRole("link")
     .filter({ has: page.getByText(title, { exact: true }) });
+
+/**
+ * One section's card on the public index.
+ *
+ * The index renders each section as a `section` holding its heading, so the
+ * card is what a test scopes to when it cares which section an article is
+ * listed under — not merely that both exist on the page.
+ */
+export const publicHelpCenterSection = (page: Page, name: string) =>
+  page
+    .getByRole("heading", { name, exact: true })
+    .locator("xpath=ancestor::section[1]");
 
 export const helpCenterUrl = (workspaceName: string) =>
   `${publicBoardUrl(workspaceName)}/help`;

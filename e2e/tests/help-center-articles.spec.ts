@@ -7,10 +7,14 @@ import {
   createHelpCenterSection,
   helpCenterArticleRow,
   helpCenterArticleUrl,
+  helpCenterSectionRow,
   helpCenterUrl,
+  openHelpCenter,
   openHelpCenterArticle,
+  openHelpCenterSection,
   openPublicHelpCenter,
   publicHelpCenterArticleLink,
+  publicHelpCenterSection,
   publishHelpCenterArticle,
 } from "../helpers/help-center";
 import { waitForHydration } from "../helpers/hydration";
@@ -385,5 +389,305 @@ test.describe("help center articles", () => {
 
     expect(renamed.status()).toBe(200);
     expect(await renamed.text()).toContain(renamedTitle);
+  });
+
+  test("a section's description and icon reach the portal", async ({
+    page,
+  }) => {
+    const user = createTestUser();
+    await createAuthenticatedWorkspace(page, user);
+
+    const section = "Getting started";
+    const description = "Everything a new account needs.";
+
+    await createHelpCenterSection(page, section, description);
+
+    // A section is only listed on the portal while it holds something a reader
+    // can open, so the description assertion needs a published article.
+    const title = `Section article ${randomUUID().slice(0, 8)}`;
+
+    await createHelpCenterArticle(page, {
+      content: "A page so the section is public.",
+      section,
+      title,
+    });
+    await publishHelpCenterArticle(page, {
+      slug: `section-${randomUUID().slice(0, 8)}`,
+      title,
+    });
+
+    // The row carries what the dialog wrote, not only the name.
+    await openHelpCenter(page);
+    await expect(helpCenterSectionRow(page, section)).toContainText(
+      description
+    );
+
+    // Renaming keeps the section's URL and its articles — the dialog edits all
+    // three fields at once.
+    await page.getByRole("button", { name: `Actions for ${section}` }).click();
+    await page.getByRole("menuitem", { name: "Edit section" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "Edit section" });
+
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Name").fill("Getting set up");
+    await dialog
+      .getByLabel("Description")
+      .fill("Setup steps for a new account.");
+
+    // The picker is a popover with a searchable icon grid; the trigger shows
+    // only the label, so the row's sprite is where the choice becomes visible.
+    await dialog.getByRole("button", { name: "Choose icon" }).click();
+    await page.getByPlaceholder("Search icons…").fill("jetpack");
+    await page.getByRole("gridcell", { name: "Jetpack" }).click();
+
+    const save = waitForRpc(page, "UpdateHelpCenterTopic");
+
+    await dialog.getByRole("button", { name: "Save section" }).click();
+    expect((await save).ok()).toBeTruthy();
+    await expect(dialog).toBeHidden();
+
+    const renamed = helpCenterSectionRow(page, "Getting set up");
+
+    await expect(renamed).toContainText("Setup steps for a new account.");
+    await expect(
+      renamed.locator(
+        'svg[data-slot="tabler-icon"] use[href="#tabler-filled-jetpack"]'
+      )
+    ).toHaveCount(1);
+
+    await openPublicHelpCenter(page, user.workspaceName);
+
+    await expect(
+      page.getByRole("heading", { name: "Getting set up", exact: true })
+    ).toBeVisible();
+    await expect(
+      page.getByText("Setup steps for a new account.", { exact: true })
+    ).toBeVisible();
+  });
+
+  test("moving an article between sections refreshes both lists", async ({
+    page,
+  }) => {
+    const user = createTestUser();
+    await createAuthenticatedWorkspace(page, user);
+
+    const from = "Getting started";
+    const to = "Billing";
+
+    await createHelpCenterSection(
+      page,
+      from,
+      "Everything a new account needs."
+    );
+    await createHelpCenterSection(page, to, "Plans and invoices.");
+
+    const title = `Movable article ${randomUUID().slice(0, 8)}`;
+    const slug = `movable-${randomUUID().slice(0, 8)}`;
+
+    await createHelpCenterArticle(page, {
+      content: "This article changes sections.",
+      section: from,
+      title,
+    });
+    await publishHelpCenterArticle(page, { slug, title });
+
+    // The section control is a set of pressed chips rather than a select.
+    await openHelpCenterArticle(page, title);
+
+    const billingChip = page.getByRole("button", { name: to, exact: true });
+
+    await billingChip.click();
+    await expect(billingChip).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    // The save lands on the section the article joined, and the old list is
+    // refetched too — the pair of reads the editor's invalidation covers.
+    await expect(
+      page.getByRole("heading", { name: to, exact: true })
+    ).toBeVisible();
+    await expect(helpCenterArticleRow(page, title)).toContainText("Published");
+
+    await openHelpCenterSection(page, from);
+    await expect(
+      page.getByRole("link", { name: title, exact: true })
+    ).toHaveCount(0);
+
+    // The portal groups the article under the section it now belongs to, and
+    // the section it left is not listed while it holds nothing readable.
+    await openPublicHelpCenter(page, user.workspaceName);
+
+    const billing = publicHelpCenterSection(page, to);
+
+    await expect(billing).toBeVisible();
+    await expect(
+      billing
+        .getByRole("link")
+        .filter({ has: page.getByText(title, { exact: true }) })
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: from, exact: true })
+    ).toHaveCount(0);
+
+    // Moving a page is not renaming its URL.
+    const response = await page.request.get(
+      helpCenterArticleUrl(user.workspaceName, slug)
+    );
+
+    expect(response.status()).toBe(200);
+  });
+
+  test("unpublishing and restoring an article changes what readers can open", async ({
+    page,
+  }) => {
+    const user = createTestUser();
+    await createAuthenticatedWorkspace(page, user);
+
+    const section = "Getting started";
+
+    await createHelpCenterSection(page, section);
+
+    const title = `Withdrawn article ${randomUUID().slice(0, 8)}`;
+    const slug = `withdrawn-${randomUUID().slice(0, 8)}`;
+    const articleUrl = helpCenterArticleUrl(user.workspaceName, slug);
+    const mirrorUrl = `${publicBoardUrl(user.workspaceName)}/help/articles/raw/${slug}.md`;
+
+    await createHelpCenterArticle(page, {
+      content: "The article is withdrawn and restored.",
+      section,
+      title,
+    });
+    await publishHelpCenterArticle(page, { slug, title });
+
+    // Published: the page and its mirror both answer.
+    expect((await page.request.get(articleUrl)).status()).toBe(200);
+    expect((await page.request.get(mirrorUrl)).status()).toBe(200);
+
+    // Turning it into a draft keeps the row but takes the URL away.
+    await openHelpCenterArticle(page, title);
+    await page
+      .getByRole("button", { name: "Turn into draft", exact: true })
+      .click();
+    await expect(helpCenterArticleRow(page, title)).toContainText("Draft");
+    expect((await page.request.get(articleUrl)).status()).toBe(404);
+    expect((await page.request.get(mirrorUrl)).status()).toBe(404);
+
+    // Publishing again brings the same URL back — the slug did not move.
+    await publishHelpCenterArticle(page, { slug, title });
+    expect((await page.request.get(articleUrl)).status()).toBe(200);
+
+    // Archiving is the softer withdrawal: the page stays and says so.
+    await openHelpCenterArticle(page, title);
+    await page.getByRole("button", { name: "More article actions" }).click();
+    await page.getByRole("menuitem", { name: "Archive article" }).click();
+    await expect(helpCenterArticleRow(page, title)).toContainText("Archived");
+    expect((await page.request.get(articleUrl)).status()).toBe(200);
+
+    // Restoring goes back to a draft, not straight to what readers had.
+    await openHelpCenterArticle(page, title);
+    await page
+      .getByRole("button", { name: "Restore to draft", exact: true })
+      .click();
+    await expect(helpCenterArticleRow(page, title)).toContainText("Draft");
+    expect((await page.request.get(articleUrl)).status()).toBe(404);
+  });
+
+  test("hiding the help center takes its pages and Markdown mirror away", async ({
+    page,
+  }) => {
+    const user = createTestUser();
+    const workspace = await createAuthenticatedWorkspace(page, user);
+
+    const section = "Getting started";
+
+    await createHelpCenterSection(page, section);
+
+    const title = `Private article ${randomUUID().slice(0, 8)}`;
+    const slug = `private-${randomUUID().slice(0, 8)}`;
+    const articleUrl = helpCenterArticleUrl(user.workspaceName, slug);
+    const mirrorUrl = `${publicBoardUrl(user.workspaceName)}/help/articles/raw/${slug}.md`;
+
+    await createHelpCenterArticle(page, {
+      content: "Documentation the workspace can hide.",
+      section,
+      title,
+    });
+    await publishHelpCenterArticle(page, { slug, title });
+
+    expect((await page.request.get(articleUrl)).status()).toBe(200);
+
+    await page.goto(
+      `${workspace.organizationUrl}/settings/help-center-privacy`
+    );
+
+    const privacy = page.getByRole("switch");
+
+    await expect(privacy).toBeChecked();
+    await privacy.click();
+    await expect(page.getByText("Help center privacy updated")).toBeVisible();
+    await expect(privacy).not.toBeChecked();
+
+    // The gate is read per request, so the article page, the mirror and the
+    // index all stop answering. Hiding is not just a missing tab.
+    await expect
+      .poll(async () => (await page.request.get(articleUrl)).status(), {
+        timeout: 15_000,
+      })
+      .toBe(404);
+    expect((await page.request.get(mirrorUrl)).status()).toBe(404);
+    expect(
+      (await page.request.get(helpCenterUrl(user.workspaceName))).status()
+    ).toBe(404);
+
+    // Switching it back restores the documentation without republishing.
+    await expect(privacy).toBeEnabled();
+    await privacy.click();
+    await expect(privacy).toBeChecked();
+    await expect
+      .poll(async () => (await page.request.get(articleUrl)).status(), {
+        timeout: 15_000,
+      })
+      .toBe(200);
+  });
+
+  test("the portal search finds an article and says when nothing matches", async ({
+    page,
+  }) => {
+    const user = createTestUser();
+    await createAuthenticatedWorkspace(page, user);
+
+    const section = "Getting started";
+
+    await createHelpCenterSection(page, section);
+
+    const title = `Searchable article ${randomUUID().slice(0, 8)}`;
+
+    await createHelpCenterArticle(page, {
+      content: "Exports are documented on this page.",
+      section,
+      title,
+    });
+    await publishHelpCenterArticle(page, {
+      slug: `searchable-${randomUUID().slice(0, 8)}`,
+      title,
+    });
+
+    await openPublicHelpCenter(page, user.workspaceName);
+
+    const search = page.getByRole("searchbox", {
+      name: "Search the help center",
+    });
+
+    await search.fill("searchable");
+
+    // Ranked results replace the section tree rather than filtering it.
+    await expect(publicHelpCenterArticleLink(page, title)).toBeVisible();
+    await expect(page.getByText("1 article", { exact: true })).toBeVisible();
+
+    await search.fill(`zzzz${randomUUID().replaceAll("-", "").slice(0, 8)}`);
+    await expect(
+      page.getByText("No matching articles", { exact: true })
+    ).toBeVisible();
+    await expect(publicHelpCenterArticleLink(page, title)).toHaveCount(0);
   });
 });
